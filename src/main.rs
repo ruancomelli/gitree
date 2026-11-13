@@ -104,6 +104,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                     branch: args.branch,
                     new: args.new,
                     base: args.base,
+                    remote: args.remote,
                 },
             )
             .context("failed to add worktree")?;

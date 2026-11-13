@@ -664,6 +664,22 @@ impl Git {
             .is_ok())
     }
 
+    /// Returns `true` if the remote-tracking branch `<remote>/<branch>` exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if git fails.
+    pub fn remote_branch_exists(&self, remote: &str, branch: &str) -> Result<bool> {
+        Ok(self
+            .run(&[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/remotes/{remote}/{branch}"),
+            ])
+            .is_ok())
+    }
+
     /// Runs `git check-ignore -q <path>`.
     ///
     /// Returns `true` when the path is effectively ignored by any ignore
@@ -698,7 +714,7 @@ impl Git {
         Ok(!out.is_empty())
     }
 
-    /// Configures the upstream for `branch` on `origin`.
+    /// Configures the upstream for `branch` on `remote`.
     ///
     /// Sets `branch.<name>.remote` and `branch.<name>.merge` (to
     /// `refs/heads/<name>`), which a bare clone does not establish on its
@@ -707,8 +723,8 @@ impl Git {
     /// # Errors
     ///
     /// Returns an error if git fails.
-    pub fn set_branch_upstream(&self, branch: &str) -> Result<()> {
-        self.config_set(&format!("branch.{branch}.remote"), "origin")?;
+    pub fn set_branch_upstream(&self, branch: &str, remote: &str) -> Result<()> {
+        self.config_set(&format!("branch.{branch}.remote"), remote)?;
         self.config_set(
             &format!("branch.{branch}.merge"),
             &format!("refs/heads/{branch}"),

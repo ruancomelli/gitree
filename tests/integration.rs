@@ -2505,6 +2505,28 @@ fn add_remote_only_branch_creates_tracking_worktree() {
     assert_eq!(tracked, "origin");
 }
 
+#[test]
+fn add_falls_back_to_custom_remote() {
+    let (_tmp, upstream, _fork, wrapper) = create_fork_wrapper(false);
+
+    // A branch that only exists on upstream, not on the fork (origin).
+    git(&upstream, &["branch", "topic"]);
+    git(&wrapper.join(".bare"), &["fetch", "upstream"]);
+
+    gitree(&wrapper, &["add", "topic", "--remote", "upstream"]);
+
+    let branch = git(
+        &wrapper.join("topic"),
+        &["rev-parse", "--abbrev-ref", "HEAD"],
+    );
+    assert_eq!(branch, "topic");
+
+    let tracked = git(&wrapper, &["config", "--get", "branch.topic.remote"]);
+    assert_eq!(tracked, "upstream");
+    let merge = git(&wrapper, &["config", "--get", "branch.topic.merge"]);
+    assert_eq!(merge, "refs/heads/topic");
+}
+
 // ---------------------------------------------------------------------------
 // `.shared/` linking semantics
 // ---------------------------------------------------------------------------

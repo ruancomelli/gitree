@@ -150,16 +150,19 @@ preserve — initialized submodules, split-index, `extensions.worktreeConfig`,
 in-progress operations, nonstandard `core.worktree`, an existing `.shared`
 entry, layout collisions). Hard rejections apply even with `--force`.
 
-### `gitree add <branch> [--new] [--base <ref>]`
+### `gitree add <branch> [--new] [--base <ref>] [--remote <remote>]`
 
 Creates a worktree for `<branch>` in the wrapper directory. Symlinks all
 `.shared/` entries into the new worktree (skipping paths tracked in the
 worktree's index, so pending deletions are never replaced by symlinks).
 
-- Without `--new`: the branch must exist (locally or on `origin`). If only on
-  `origin`, a tracking local branch is created automatically. Upstream
-  tracking (`branch.<name>.remote`/`.merge`) is configured when the branch
-  has an `origin/<name>` counterpart, so plain `git pull`/`git push` work.
+- Without `--new`: the branch must exist (locally or on a remote). If only on
+  `origin` (or on the remote given with `--remote`), a tracking local branch
+  is created automatically. Upstream tracking
+  (`branch.<name>.remote`/`.merge`) is configured when the branch has a
+  `<remote>/<name>` counterpart, so plain `git pull`/`git push` work. Use
+  `--remote <remote>` in fork setups to base the branch on e.g.
+  `upstream/<branch>` instead of `origin/<branch>`.
 - With `--new`: creates a new branch. The base ref defaults to the current
   worktree's HEAD, or `main`/`master` if at the wrapper level.
 - Re-running `add` for a branch whose worktree already exists is safe: it

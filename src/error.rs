@@ -100,7 +100,6 @@ impl GitreeError {
 
     /// Returns the exit code that should be used when this error is the
     /// top-level failure.
-    #[must_use]
     pub fn exit_code(&self) -> ExitCode {
         match self {
             Self::NotAWrapper(_) => ExitCode::from(3),

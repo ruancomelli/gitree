@@ -23,6 +23,8 @@ pub struct AddOptions {
     pub new: bool,
     /// The base ref when creating a new branch.
     pub base: Option<String>,
+    /// The fallback remote when the branch exists only on a remote.
+    pub remote: Option<String>,
 }
 
 /// Runs the `add` command.
@@ -58,6 +60,8 @@ pub fn run_add(wrapper: &Wrapper, opts: AddOptions) -> Result<()> {
         return complete_shared_links(wrapper, existing.path.as_path());
     }
 
+    let remote = opts.remote.as_deref().unwrap_or("origin");
+
     // Determine what to check out.
     let (new_branch, start_point): (Option<&str>, Option<String>) = if opts.new {
         let base = match &opts.base {
@@ -67,11 +71,9 @@ pub fn run_add(wrapper: &Wrapper, opts: AddOptions) -> Result<()> {
         (Some(branch_str), Some(base))
     } else {
         // For an existing branch: check out the local one, or create a
-        // tracking branch from origin. Fully qualified refs avoid tag
-        // shadowing during revision resolution.
-        let branches = git.branches()?;
-        let has_local = branches.local.iter().any(|b| b == branch_str);
-        let has_remote = branches.remote.iter().any(|b| b == branch_str);
+        // tracking branch from the fallback remote. Fully qualified refs
+        // avoid tag shadowing during revision resolution.
+        let has_local = git.local_branches()?.iter().any(|b| b == branch_str);
         if has_local {
             // `worktree add <path> refs/heads/<branch>` would DETACH the
             // worktree, so the plain branch name is required here. A tag
@@ -83,10 +85,10 @@ pub fn run_add(wrapper: &Wrapper, opts: AddOptions) -> Result<()> {
                 )));
             }
             (None, Some(branch_str.to_string()))
-        } else if has_remote {
+        } else if git.remote_branch_exists(remote, branch_str)? {
             (
                 Some(branch_str),
-                Some(format!("refs/remotes/origin/{branch_str}")),
+                Some(format!("refs/remotes/{remote}/{branch_str}")),
             )
         } else {
             return Err(GitreeError::BranchNotFound(opts.branch));
@@ -100,16 +102,15 @@ pub fn run_add(wrapper: &Wrapper, opts: AddOptions) -> Result<()> {
 
     git.worktree_add(worktree_path.as_path(), new_branch, start_point.as_deref())?;
 
-    // Establish upstream tracking when the branch has an origin
-    // counterpart: a bare clone does not set it up, and plain
+    // Establish upstream tracking when the branch has a counterpart on the
+    // fallback remote: a bare clone does not set it up, and plain
     // `git pull`/`git push` need it. Never touched for `--new` branches.
     if !opts.new
         && let Ok(None) = git.config_get(&format!("branch.{branch_str}.remote"))
+        && git.remote_branch_exists(remote, branch_str)?
+        && let Err(e) = git.set_branch_upstream(branch_str, remote)
     {
-        let has_remote = git.remote_branches()?.iter().any(|b| b == branch_str);
-        if has_remote && let Err(e) = git.set_branch_upstream(branch_str) {
-            eprintln!("warning: could not set upstream tracking: {e}");
-        }
+        eprintln!("warning: could not set upstream tracking: {e}");
     }
 
     complete_shared_links(wrapper, worktree_path.as_path())?;
@@ -383,6 +384,7 @@ mod tests {
             branch: "feature/test".into(),
             new: false,
             base: None,
+            remote: None,
         };
         assert_eq!(opts.branch, "feature/test");
         assert!(!opts.new);

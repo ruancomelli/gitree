@@ -182,6 +182,11 @@ pub struct AddArgs {
     /// or main/master).
     #[arg(long)]
     pub base: Option<String>,
+
+    /// Fallback remote when the branch exists only on a remote
+    /// (default: `origin`). The branch then tracks `<remote>/<branch>`.
+    #[arg(long, value_name = "REMOTE")]
+    pub remote: Option<String>,
 }
 
 /// Arguments for `gitree remove`.

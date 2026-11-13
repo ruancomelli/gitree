@@ -256,13 +256,51 @@ impl Git {
             .collect())
     }
 
-    /// Returns ahead/behind counts relative to `origin/<branch>`.
+    /// Returns the short name of the branch's configured upstream (e.g.
+    /// `upstream/main`), or `None` when the branch has no upstream.
+    ///
+    /// Git's own configuration (`branch.<name>.remote` and
+    /// `branch.<name>.merge`) decides which remote a branch syncs from, so
+    /// fork setups where the default branch tracks an `upstream` remote
+    /// resolve to that remote instead of `origin`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `None` for a missing upstream or unresolvable ref (git exits
+    /// non-zero under `--quiet`), mirroring the quiet-probe convention used
+    /// by [`Git::ahead_behind`].
+    pub fn upstream_ref(&self, branch: &str) -> Result<Option<String>> {
+        let spec = format!("{branch}@{{upstream}}");
+        let output = self.exec(
+            &["rev-parse", "--abbrev-ref", "--verify", "--quiet", &spec],
+            &[],
+        )?;
+        Ok((output.status.success())
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+            .filter(|s| !s.is_empty()))
+    }
+
+    /// Returns the fully qualified remote-tracking ref for the branch's
+    /// configured upstream, falling back to `refs/remotes/origin/<branch>`
+    /// when the branch has no configured upstream.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if git fails.
+    pub fn upstream_remote_ref(&self, branch: &str) -> Result<String> {
+        Ok(match self.upstream_ref(branch)? {
+            Some(upstream) => format!("refs/remotes/{upstream}"),
+            None => format!("refs/remotes/origin/{branch}"),
+        })
+    }
+
+    /// Returns ahead/behind counts relative to the branch's configured
+    /// upstream (fallback `origin/<branch>`).
     ///
     /// Fully qualified refs are used so that tags or local branches named
-    /// like `origin/<branch>` cannot shadow the tracking ref during
-    /// revision resolution.
+    /// like the tracking ref cannot shadow it during revision resolution.
     ///
-    /// Returns `None` when the branch has no upstream on `origin`, and the
+    /// Returns `None` when the branch has no upstream, and the
     /// `(ahead, behind)` counts otherwise.
     ///
     /// # Errors
@@ -272,7 +310,7 @@ impl Git {
         // A quiet existence probe separates "no upstream" (below) from
         // genuine failures in the rev-list call; rev-list would otherwise
         // fail ambiguously for both cases.
-        let remote_ref = format!("refs/remotes/origin/{branch}");
+        let remote_ref = self.upstream_remote_ref(branch)?;
         let local_ref = format!("refs/heads/{branch}");
         if self
             .run(&["rev-parse", "--verify", "--quiet", &remote_ref])
@@ -288,8 +326,8 @@ impl Git {
             &format!("{remote_ref}...{local_ref}"),
         ])?;
         let mut parts = rev_list.split_whitespace();
-        // Left side is `origin/<branch>`: commits we are behind; right side
-        // is `<branch>`: commits we are ahead.
+        // Left side is the remote-tracking ref: commits we are behind;
+        // right side is `<branch>`: commits we are ahead.
         let behind = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
         let ahead = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
         Ok(Some((ahead, behind)))
@@ -460,23 +498,34 @@ impl Git {
     // Fetch / merge / config
     // -----------------------------------------------------------------------
 
-    /// Runs `git fetch origin`.
+    /// Runs `git fetch --all --prune`.
+    ///
+    /// Fetching every configured remote keeps fork setups (origin = fork,
+    /// upstream = the real repository) fresh with one invocation; the prune
+    /// drops remote-tracking refs for branches deleted on the remotes so
+    /// stale-branch detection sees current state.
     ///
     /// # Errors
     ///
     /// Returns an error if git fails.
     pub fn fetch(&self) -> Result<()> {
-        self.run(&["fetch", "origin"])?;
+        self.run(&["fetch", "--all", "--prune"])?;
         Ok(())
     }
 
-    /// Runs `git fetch --prune origin`.
+    /// Runs `git push` with no arguments.
+    ///
+    /// The push target and refspec come from git's own configuration
+    /// (`remote.pushdefault`/`branch.<name>.pushRemote` and
+    /// `push.default`), so a fork setup that pushes to a different remote
+    /// than it pulls from needs no duplicated logic here. Never forced:
+    /// git refuses a non-fast-forward push.
     ///
     /// # Errors
     ///
     /// Returns an error if git fails.
-    pub fn run_fetch_prune(&self) -> Result<()> {
-        self.run(&["fetch", "--prune", "origin"])?;
+    pub fn push(&self) -> Result<()> {
+        self.run(&["push"])?;
         Ok(())
     }
 
@@ -520,6 +569,49 @@ impl Git {
         if !output.status.success() {
             return Err(GitreeError::GitFailed {
                 summary: format!("git merge --ff-only {refspec}"),
+                stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            });
+        }
+        let head_after = self.run_rev_parse_head().ok();
+        Ok(MergeResult {
+            head_before,
+            head_after,
+            notes: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        })
+    }
+
+    /// Runs `git merge --no-edit <refspec>` in the current directory.
+    ///
+    /// Unlike [`Git::merge_ff_only`] this creates a merge commit when the
+    /// branch has its own commits and fast-forwards otherwise, which is
+    /// what bringing a feature worktree up to date with the default branch
+    /// wants.
+    ///
+    /// `branch` names the branch being updated (the current worktree's
+    /// branch). Its `branch.<name>.mergeOptions` config is explicitly
+    /// cleared for this invocation, mirroring [`Git::merge_ff_only`]: an
+    /// inherited `--squash` would otherwise exit successfully while leaving
+    /// HEAD untouched.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if git fails, including on merge conflicts (the
+    /// worktree is left with conflict markers for the user to resolve).
+    pub fn merge_no_edit(&self, branch: &str, refspec: &str) -> Result<MergeResult> {
+        let head_before = self.run_rev_parse_head().ok();
+        let output = self.exec(
+            &[
+                "-c",
+                &format!("branch.{branch}.mergeOptions="),
+                "merge",
+                "--no-edit",
+                refspec,
+            ],
+            &[],
+        )?;
+        if !output.status.success() {
+            return Err(GitreeError::GitFailed {
+                summary: format!("git merge --no-edit {refspec}"),
                 stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
             });
         }
@@ -950,6 +1042,60 @@ mod tests {
         run_git(&clone, &["commit", "-m", "local work"]);
 
         let git = Git::new(&clone);
+        assert_eq!(git.ahead_behind("main").unwrap(), Some((1, 0)));
+    }
+
+    #[test]
+    fn upstream_ref_is_none_without_upstream() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        run_git(tmp.path(), &["init", "--initial-branch=main"]);
+        run_git(tmp.path(), &["config", "user.email", "t@example.com"]);
+        run_git(tmp.path(), &["config", "user.name", "Test"]);
+        std::fs::write(tmp.path().join("f"), "x").unwrap();
+        run_git(tmp.path(), &["add", "."]);
+        run_git(tmp.path(), &["commit", "-m", "initial"]);
+
+        assert_eq!(Git::new(tmp.path()).upstream_ref("main").unwrap(), None);
+    }
+
+    #[test]
+    fn ahead_behind_uses_configured_upstream_not_origin() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir(&src).unwrap();
+        run_git(&src, &["init", "--initial-branch=main"]);
+        run_git(&src, &["config", "user.email", "t@example.com"]);
+        run_git(&src, &["config", "user.name", "Test"]);
+        std::fs::write(src.join("f"), "x").unwrap();
+        run_git(&src, &["add", "."]);
+        run_git(&src, &["commit", "-m", "initial"]);
+
+        // Clone (origin), plus a second remote tracking the same source.
+        let clone = tmp.path().join("clone");
+        run_git(
+            tmp.path(),
+            &["clone", src.to_str().unwrap(), clone.to_str().unwrap()],
+        );
+        run_git(&clone, &["remote", "add", "other", src.to_str().unwrap()]);
+        run_git(&clone, &["fetch", "other"]);
+        run_git(&clone, &["branch", "--set-upstream-to=other/main", "main"]);
+
+        let git = Git::new(&clone);
+        assert_eq!(
+            git.upstream_ref("main").unwrap().as_deref(),
+            Some("other/main")
+        );
+
+        // origin/main moves ahead of the configured upstream — the counts
+        // must compare against other/main, not origin/main.
+        std::fs::write(src.join("g"), "y").unwrap();
+        run_git(&clone, &["fetch", "origin"]);
+        assert_eq!(git.ahead_behind("main").unwrap(), Some((0, 0)));
+
+        // A local commit is 1 ahead of other/main (and 1/1 vs origin/main).
+        std::fs::write(clone.join("h"), "z").unwrap();
+        run_git(&clone, &["add", "."]);
+        run_git(&clone, &["commit", "-m", "local work"]);
         assert_eq!(git.ahead_behind("main").unwrap(), Some((1, 0)));
     }
 

@@ -86,6 +86,20 @@ pub enum Commands {
     #[command(alias = "pl")]
     Pull(PullArgs),
 
+    /// Post-merge housekeeping for fork workflows.
+    ///
+    /// Removes the worktrees named as arguments (their PRs were merged),
+    /// fast-forwards the default branch from its configured upstream, pushes
+    /// it to the fork (`remote.pushdefault`), merges the updated branch into
+    /// every other worktree, and deletes stale branches. Without arguments
+    /// the remove step is skipped. Every step is a no-op when already done,
+    /// so a failed run can simply be repeated after fixing the cause.
+    ///
+    /// One-time fork setup: `git branch -u <upstream>/<default> <default>`
+    /// and `git config remote.pushdefault <fork>`.
+    #[command(alias = "sy")]
+    Sync(SyncArgs),
+
     /// Run a command in every worktree.
     #[command(alias = "fe")]
     Foreach(ForeachArgs),
@@ -253,6 +267,20 @@ pub struct PullArgs {
     /// command fails so the conflict is not missed.
     #[arg(long)]
     pub autostash: bool,
+}
+
+/// Arguments for `gitree sync`.
+#[derive(Args, Debug)]
+pub struct SyncArgs {
+    /// Branches whose worktrees to remove (their PRs were merged). A
+    /// worktree directory (e.g. `branch/`) also works. Optional: without
+    /// arguments the remove step is skipped.
+    pub branches: Vec<String>,
+
+    /// Override the branch to sync (default: main, fallback master). Other
+    /// worktrees are merged with this branch.
+    #[arg(long)]
+    pub branch: Option<String>,
 }
 
 /// Arguments for `gitree foreach`.

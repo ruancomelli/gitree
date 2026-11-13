@@ -127,6 +127,7 @@ moves.
 | `gitree where <branch>` | | Print the path of a worktree |
 | `gitree root` | | Print the wrapper root directory |
 | `gitree pull` | `pl` | Fetch and fast-forward main (all worktrees with `--all`) |
+| `gitree sync` | `sy` | Post-merge housekeeping: remove, pull, push, merge, clean |
 | `gitree foreach <cmd>` | `fe` | Run a command in every worktree |
 | `gitree status` | `st` | Show status overview of all worktrees |
 | `gitree doctor` | `doc` | Health check for the wrapper |
@@ -219,24 +220,64 @@ Prints the wrapper root directory.
 
 ### `gitree pull [--all] [--branch <name>] [--autostash]`
 
-Fetches from origin and fast-forwards the main worktree (or a specified
-branch's worktree) if it is clean. If the worktree is dirty and there is
-something to pull, the error names the branch and path. Use `--autostash`
-to stash uncommitted changes before merging and pop them afterwards. If
-the changes cannot be reapplied cleanly, gitree fails loudly and the stash
-is kept — a conflicted autostash is never reported as success. Branches
-that are ahead of origin (diverged) fail with a clear error; an
+Fetches every configured remote and fast-forwards the main worktree (or a
+specified branch's worktree) if it is clean. The branch's **configured
+upstream** decides the source: `branch.<name>.remote`/`branch.<name>.merge`,
+falling back to `origin/<branch>`. This means a fork setup where `main`
+tracks `upstream/main` fast-forwards from the real repository, not the
+stale fork. If the worktree is dirty and there is something to pull, the
+error names the branch and path. Use `--autostash` to stash uncommitted
+changes before merging and pop them afterwards. If the changes cannot be
+reapplied cleanly, gitree fails loudly and the stash is kept — a
+conflicted autostash is never reported as success. Branches that are ahead
+of their upstream (diverged) fail with a clear error; an
 already-up-to-date branch is reported and left untouched.
 
-With `--all`, every worktree that is behind its origin branch is
+With `--all`, every worktree that is behind its upstream branch is
 fast-forwarded. Dirty worktrees are skipped (with a note) unless
 `--autostash` is given, which applies autostash per worktree. Worktrees
-that are ahead of or diverged from origin are skipped and reported, as are
-worktrees whose branch changed since the listing; branches without an
-`origin/<branch>` upstream are ignored. `--all` cannot be combined with
-`--branch`. Merge options inherited from `branch.<name>.mergeOptions` (e.g.
-`--squash`) are neutralized per invocation so a fast-forward always moves
-HEAD.
+that are ahead of or diverged from their upstream are skipped and
+reported, as are worktrees whose branch changed since the listing;
+branches without an upstream are ignored. `--all` cannot be combined with
+`--branch`. Merge options inherited from `branch.<name>.mergeOptions`
+(e.g. `--squash`) are neutralized per invocation so a fast-forward always
+moves HEAD.
+
+### `gitree sync [<branch>...] [--branch <name>]`
+
+One-shot post-merge housekeeping for fork workflows (origin = your fork,
+upstream = the real repository). One-time setup:
+
+```sh
+git branch -u upstream/main main
+git config remote.pushdefault origin
+```
+
+Then, after a PR merges:
+
+```sh
+gitree sync done-branch/   # from any worktree, e.g. via gtr
+```
+
+which, in order:
+
+1. Removes the named worktrees (skipped when no arguments are given; a
+   missing worktree is reported, not an error).
+2. Runs `gitree pull` — fast-forwards the default branch from its
+   configured upstream, refusing divergence.
+3. Runs plain `git push` in the default branch's worktree — git's own
+   `remote.pushdefault`/`push.default` configuration picks the fork;
+   never forced, so a non-fast-forward push is refused.
+4. Merges the updated default branch into every other worktree
+   (`--no-edit`, fast-forward when possible). Dirty, detached, or
+   branch-switched worktrees are skipped with a note; the first conflict
+   stops the run with git's conflict report.
+5. Runs `gitree clean --force` — deletes local branches whose configured
+   upstream is gone (the merged PR branch).
+
+Every step is a no-op when its work is already done, so a failed run is
+repeated — not restarted — after resolving a conflict or fixing a refused
+push.
 
 ### `gitree foreach <command> [--parallel] [--only <glob>]`
 
@@ -256,7 +297,8 @@ commands finish, and failures are aggregated.
 ### `gitree status`
 
 Shows an overview of all worktrees: branch, path, dirty count, ahead/behind
-relative to origin. A worktree that cannot be inspected (missing directory,
+relative to the branch's configured upstream (fallback `origin/<branch>`).
+A worktree that cannot be inspected (missing directory,
 corrupt index) is annotated with an error instead of silently reporting
 zeros — in text as `(error: …)`, in JSON as a non-null `error` field.
 

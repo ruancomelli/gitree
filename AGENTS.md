@@ -87,6 +87,7 @@ src/
 ├── switch.rs          # `gitree switch/root` — prints cd command with shell escaping
 ├── foreach.rs         # `gitree foreach` — run command in all worktrees
 ├── pull.rs            # `gitree pull` — fetch + fast-forward main (--autostash support)
+├── sync.rs            # `gitree sync` — remove merged worktrees, pull, push, merge, clean
 ├── status.rs          # `gitree status` — overview with dirty/ahead/behind
 ├── doctor.rs          # `gitree doctor` — health check
 ├── clean.rs           # `gitree clean` — prune + delete stale branches
@@ -156,6 +157,7 @@ Canonical subcommand aliases (keep this list in sync with `Commands` in
 | `foreach` | `fe` |
 | `status` | `st` |
 | `doctor` | `doc` |
+| `sync` | `sy` |
 
 When adding or removing an alias, update this table, the `Commands` enum,
 and the README commands table together. Aliases are intentionally short

@@ -20,8 +20,8 @@ use crate::repo::Wrapper;
 ///
 /// For `bash`, `zsh`, and `fish`, the static `clap_complete` output is
 /// post-processed to wire the `branch` positional of `add`, `remove`,
-/// `switch`, and `where` (and the `--base` option of `add`) to dynamic
-/// completion via `gitree __complete <context>`.
+/// `switch`, `where`, and `sync` (and the `--base` option of `add`) to
+/// dynamic completion via `gitree __complete <context>`.
 ///
 /// # Errors
 ///
@@ -51,7 +51,8 @@ pub fn run_completion(shell: Shell, mut cmd: Command) -> Result<()> {
 ///
 /// - `"add"` or `None` (default): branches not already checked out as a
 ///   worktree.
-/// - `"remove"` / `"switch"` / `"where"`: branches that are worktrees.
+/// - `"remove"` / `"switch"` / `"where"` / `"sync"`: branches that are
+///   worktrees.
 /// - `"base"`: all local + remote branches (deduplicated).
 ///
 /// Silently prints nothing if the CWD is not inside a gitree wrapper, so
@@ -67,7 +68,7 @@ pub fn run_complete_branches(context: Option<&str>) -> Result<()> {
     };
     let git = wrapper.git();
     let branches = match context {
-        Some("remove") | Some("switch") | Some("where") => worktree_branches(&git),
+        Some("remove") | Some("switch") | Some("where") | Some("sync") => worktree_branches(&git),
         Some("base") => all_branches(&git),
         Some("add") | Some(_) | None => add_branches(&git),
     };
@@ -141,8 +142,8 @@ fn append_bash_overrides(buffer: &mut Vec<u8>) {
 
 # gitree: dynamic branch completion (appended by `gitree completion bash`).
 # Renames the clap-generated _gitree function and wraps it so that the
-# branch positional of add/remove/switch/where and the --base option of add
-# are completed dynamically via `gitree __complete <context>`.
+# branch positional of add/remove/switch/where/sync and the --base option
+# of add are completed dynamically via `gitree __complete <context>`.
 if declare -F _gitree >/dev/null 2>&1; then
     eval "$(declare -f _gitree | sed '1s/^[A-Za-z_][A-Za-z0-9_]*/__gitree_clap_orig/')"
 
@@ -171,11 +172,12 @@ if declare -F _gitree >/dev/null 2>&1; then
         prev="$3"
 
         # Normalize subcommand aliases so branch completion fires when the
-        # user types `a`, `rm`, or `sw`.
+        # user types `a`, `rm`, `sw`, or `sy`.
         case "${sub}" in
             a) sub="add" ;;
             rm) sub="remove" ;;
             sw) sub="switch" ;;
+            sy) sub="sync" ;;
         esac
 
         case "${sub}" in
@@ -197,7 +199,7 @@ if declare -F _gitree >/dev/null 2>&1; then
                     fi
                 fi
                 ;;
-            remove|switch|where)
+            remove|switch|where|sync)
                 if [[ "${cur}" != -* ]]; then
                     _gitree_literal_completions "${cur}" "${sub}"
                     return 0
@@ -231,6 +233,7 @@ fn append_zsh_overrides(buffer: &mut Vec<u8>, cmd: &Command) -> Result<()> {
         ("remove", "branches", "remove"),
         ("switch", "branch", "switch"),
         ("where", "branch", "where"),
+        ("sync", "branches", "remove"),
     ];
     for (sub, arg_id, helper) in targets {
         if let Some(help) = positional_help(cmd, sub, arg_id) {
@@ -305,6 +308,7 @@ complete -c gitree -n '__fish_gitree_using_subcommand add a; and __fish_prev_arg
 complete -c gitree -n '__fish_gitree_using_subcommand remove rm' -f -a '(gitree __complete remove)' -d 'Branch'
 complete -c gitree -n '__fish_gitree_using_subcommand switch sw' -f -a '(gitree __complete switch)' -d 'Branch'
 complete -c gitree -n '__fish_gitree_using_subcommand where' -f -a '(gitree __complete where)' -d 'Branch'
+complete -c gitree -n '__fish_gitree_using_subcommand sync sy' -f -a '(gitree __complete sync)' -d 'Branch'
 "#;
     buffer.extend_from_slice(script.as_bytes());
 }

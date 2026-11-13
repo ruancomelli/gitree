@@ -37,7 +37,7 @@ pub fn run(wrapper: &Wrapper, opts: CleanOptions) -> Result<()> {
     // Stale-branch detection depends on fresh remote state: a failed fetch
     // leaves the ref list outdated, and deleting against it could remove
     // branches that still exist on the remote.
-    if let Err(e) = git.run_fetch_prune() {
+    if let Err(e) = git.fetch() {
         return Err(GitreeError::Other(format!(
             "could not refresh remote-tracking refs ({e}) — \
              refusing to detect stale branches from outdated remote state"

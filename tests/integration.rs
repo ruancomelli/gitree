@@ -1560,7 +1560,7 @@ fn pull_all_skips_diverged_worktree() {
         .success()
         .stderr(predicate::str::contains("Fast-forwarding 'main' …"))
         .stderr(predicate::str::contains(
-            "Skipped 'feat-a' — ahead of origin, not fast-forwardable.",
+            "Skipped 'feat-a' — ahead of its upstream, not fast-forwardable.",
         ))
         .stderr(predicate::str::contains("Updated 1 worktree(s)."));
 
@@ -2454,7 +2454,7 @@ fn pull_single_diverged_fails() {
         .args(["pull"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("ahead of origin"));
+        .stderr(predicate::str::contains("ahead of its upstream"));
 }
 
 // ---------------------------------------------------------------------------
@@ -2881,5 +2881,224 @@ fn status_reports_error_row_for_missing_worktree() {
     assert!(
         main_row.get("error").and_then(|e| e.as_str()).is_some(),
         "expected an error annotation for the missing worktree: {main_row}"
+    );
+}
+
+/// Creates a fork-style gitree wrapper.
+///
+/// Layout: `upstream.git` (the real repository), `fork.git` (a bare clone
+/// acting as the wrapper's origin), and a wrapper with worktrees for
+/// `main`, `done` (a PR already merged upstream), and `wip` (a PR still
+/// open). `main` is configured to pull from `upstream` and push to the
+/// fork (`remote.pushdefault`); both feature branches are pushed to the
+/// fork with upstream tracking, mirroring a real fork workflow.
+///
+/// With `wip_conflicts`, `wip` additionally commits a conflicting change
+/// to done.txt so that merging the updated main into it conflicts.
+fn create_fork_wrapper(
+    wip_conflicts: bool,
+) -> (
+    TempDir,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let tmp = TempDir::new().unwrap();
+
+    // Upstream repository with one commit.
+    let upstream = tmp.path().join("upstream.git");
+    fs::create_dir(&upstream).unwrap();
+    git(&upstream, &["init", "--initial-branch=main"]);
+    git(&upstream, &["config", "user.email", "test@test.com"]);
+    git(&upstream, &["config", "user.name", "Test"]);
+    fs::write(upstream.join("README.md"), "# Test\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "initial"]);
+
+    // Fork: bare clone of upstream; the wrapper's origin.
+    let fork = tmp.path().join("fork.git");
+    git(
+        tmp.path(),
+        &[
+            "clone",
+            "--bare",
+            upstream.to_str().unwrap(),
+            fork.to_str().unwrap(),
+        ],
+    );
+
+    // Wrapper cloned from the fork.
+    AssertCommand::cargo_bin("gitree")
+        .unwrap()
+        .current_dir(tmp.path())
+        .args(["init", fork.to_str().unwrap()])
+        .assert()
+        .success();
+    let wrapper = tmp.path().join("fork");
+    git(
+        &wrapper.join(".bare"),
+        &["config", "commit.gpgsign", "false"],
+    );
+    git(
+        &wrapper.join(".bare"),
+        &["config", "user.email", "test@test.com"],
+    );
+    git(&wrapper.join(".bare"), &["config", "user.name", "Test"]);
+
+    gitree(&wrapper, &["add", "main"]);
+    gitree(&wrapper, &["add", "done", "--new", "--base", "main"]);
+    gitree(&wrapper, &["add", "wip", "--new", "--base", "main"]);
+
+    // `wip`: an open PR. Commit, push to the fork, track it.
+    let wip = wrapper.join("wip");
+    fs::write(wip.join("wip.txt"), "wip\n").unwrap();
+    git(&wip, &["add", "."]);
+    git(&wip, &["commit", "-m", "wip work"]);
+    if wip_conflicts {
+        // Conflicts with the squash-merged `done` change (add/add on the
+        // same file), so merging the updated main into `wip` cannot
+        // resolve automatically.
+        fs::write(wip.join("done.txt"), "conflicting\n").unwrap();
+        git(&wip, &["add", "."]);
+        git(&wip, &["commit", "-m", "wip readme"]);
+    }
+    git(&wip, &["push", "origin", "wip:wip"]);
+    git(
+        &wrapper.join(".bare"),
+        &["branch", "--set-upstream-to=origin/wip", "wip"],
+    );
+
+    // `done`: a merged PR. Commit, push to the fork, track it.
+    let done = wrapper.join("done");
+    fs::write(done.join("done.txt"), "done\n").unwrap();
+    git(&done, &["add", "."]);
+    git(&done, &["commit", "-m", "done work"]);
+    git(&done, &["push", "origin", "done:done"]);
+    git(
+        &wrapper.join(".bare"),
+        &["branch", "--set-upstream-to=origin/done", "done"],
+    );
+
+    // Fork semantics: main pulls from upstream and pushes to the fork.
+    git(
+        &wrapper.join(".bare"),
+        &["remote", "add", "upstream", upstream.to_str().unwrap()],
+    );
+    git(&wrapper.join(".bare"), &["fetch", "upstream"]);
+    git(
+        &wrapper.join(".bare"),
+        &["branch", "--set-upstream-to=upstream/main", "main"],
+    );
+    git(
+        &wrapper.join(".bare"),
+        &["config", "remote.pushdefault", fork.to_str().unwrap()],
+    );
+
+    (tmp, upstream, fork, wrapper)
+}
+
+/// Runs the gitree binary in a directory.
+fn gitree(dir: &Path, args: &[&str]) {
+    AssertCommand::cargo_bin("gitree")
+        .unwrap()
+        .current_dir(dir)
+        .args(args)
+        .assert()
+        .success();
+}
+
+/// Squash-merges the `done` branch into upstream main and deletes the
+/// branch on the fork — the state after a merged PR with auto-delete.
+fn merge_done_upstream_and_delete_fork_branch(upstream: &Path, fork: &Path) -> String {
+    git(upstream, &["fetch", fork.to_str().unwrap(), "done"]);
+    git(upstream, &["merge", "--squash", "FETCH_HEAD"]);
+    git(upstream, &["commit", "-m", "merge PR"]);
+    git(fork, &["branch", "-D", "done"]);
+    git(upstream, &["rev-parse", "main"])
+}
+
+#[test]
+fn sync_full_fork_workflow() {
+    let (_tmp, upstream, fork, wrapper) = create_fork_wrapper(false);
+    let upstream_main = merge_done_upstream_and_delete_fork_branch(&upstream, &fork);
+    let main_wt = wrapper.join("main");
+
+    gitree(&main_wt, &["sync", "done"]);
+
+    // The merged worktree and its local branch are gone.
+    assert!(!wrapper.join("done").exists());
+    assert_eq!(
+        git(&wrapper.join(".bare"), &["branch", "--list", "done"]),
+        ""
+    );
+
+    // main was fast-forwarded from upstream and pushed to the fork.
+    assert_eq!(git(&main_wt, &["rev-parse", "HEAD"]), upstream_main);
+    assert_eq!(git(&fork, &["rev-parse", "main"]), upstream_main);
+
+    // The open PR worktree contains the new main.
+    git(
+        &wrapper.join("wip"),
+        &["merge-base", "--is-ancestor", &upstream_main, "wip"],
+    );
+
+    // A re-run is a no-op success.
+    gitree(&main_wt, &["sync", "done"]);
+}
+
+#[test]
+fn sync_stops_at_merge_conflict_and_reruns_after_resolution() {
+    let (_tmp, upstream, fork, wrapper) = create_fork_wrapper(true);
+    let upstream_main = merge_done_upstream_and_delete_fork_branch(&upstream, &fork);
+
+    AssertCommand::cargo_bin("gitree")
+        .unwrap()
+        .current_dir(wrapper.join("main"))
+        .args(["sync", "done"])
+        .assert()
+        .failure();
+
+    // Steps before the merge persisted; the local branch survives until
+    // the clean step runs.
+    assert!(!wrapper.join("done").exists());
+    assert!(!git(&wrapper.join(".bare"), &["branch", "--list", "done"]).is_empty());
+    assert!(
+        fs::read_to_string(wrapper.join("wip/done.txt"))
+            .unwrap()
+            .contains("<<<<<<<")
+    );
+
+    // Resolve the conflict in the worktree and re-run.
+    fs::write(wrapper.join("wip/done.txt"), "done\n").unwrap();
+    git(&wrapper.join("wip"), &["add", "."]);
+    git(&wrapper.join("wip"), &["commit", "--no-edit"]);
+
+    gitree(&wrapper.join("main"), &["sync", "done"]);
+
+    git(
+        &wrapper.join("wip"),
+        &["merge-base", "--is-ancestor", &upstream_main, "wip"],
+    );
+    assert_eq!(
+        git(&wrapper.join(".bare"), &["branch", "--list", "done"]),
+        ""
+    );
+}
+
+#[test]
+fn pull_fast_forwards_from_configured_upstream() {
+    let (_tmp, upstream, _fork, wrapper) = create_fork_wrapper(false);
+
+    // Advance upstream: the fork does not have this commit.
+    fs::write(upstream.join("NEWS.md"), "new\n").unwrap();
+    git(&upstream, &["add", "."]);
+    git(&upstream, &["commit", "-m", "upstream work"]);
+    let upstream_main = git(&upstream, &["rev-parse", "main"]);
+
+    gitree(&wrapper.join("main"), &["pull"]);
+
+    assert_eq!(
+        git(&wrapper.join("main"), &["rev-parse", "HEAD"]),
+        upstream_main
     );
 }

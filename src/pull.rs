@@ -1,7 +1,7 @@
 //! `gitree pull` — fetch + fast-forward main (or all worktrees with `--all`).
 
 use crate::error::{DirtyEscape, GitreeError, Result};
-use crate::git::MergeResult;
+use crate::git::{Git, MergeResult};
 use crate::repo::Wrapper;
 use crate::switch::shell_escape;
 use crate::types::BranchName;
@@ -9,7 +9,7 @@ use crate::types::BranchName;
 /// Options for `gitree pull`.
 #[derive(Debug, Clone)]
 pub struct PullOptions {
-    /// Fast-forward every worktree behind its origin branch.
+    /// Fast-forward every worktree behind its upstream branch.
     pub all: bool,
     /// Override the branch to fast-forward (default: main, fallback master).
     pub branch: Option<String>,
@@ -17,10 +17,33 @@ pub struct PullOptions {
     pub autostash: bool,
 }
 
+/// Resolves the branch to fast-forward: the `--branch` override, else
+/// `main`, else `master`.
+///
+/// # Errors
+///
+/// Returns an error if the resolved name is not a valid branch name.
+pub fn resolve_target_branch(git: &Git, requested: Option<&str>) -> Result<BranchName> {
+    let requested = match requested {
+        Some(r) => r.to_string(),
+        None => {
+            let local = git.local_branches().unwrap_or_default();
+            if local.iter().any(|b| b == "main") {
+                "main".into()
+            } else {
+                "master".into()
+            }
+        }
+    };
+    BranchName::new(&requested)
+}
+
 /// Runs the `pull` command.
 ///
-/// Fetches from origin, then fast-forwards the main worktree (or the
-/// specified branch's worktree), or every behind worktree with `--all`.
+/// Fetches every configured remote, then fast-forwards the main worktree
+/// (or the specified branch's worktree), or every behind worktree with
+/// `--all`. The branch's configured upstream (`branch.<name>.remote`/
+/// `.<merge>`, fallback `origin/<branch>`) decides the source.
 ///
 /// # Errors
 ///
@@ -28,7 +51,7 @@ pub struct PullOptions {
 /// git fails, or the merge outcome is not what a fast-forward promises
 /// (e.g. the autostash could not be reapplied cleanly).
 pub fn run(wrapper: &Wrapper, opts: PullOptions) -> Result<()> {
-    eprintln!("Fetching origin …");
+    eprintln!("Fetching remotes …");
     wrapper.git().fetch()?;
 
     if opts.all {
@@ -42,15 +65,7 @@ pub fn run(wrapper: &Wrapper, opts: PullOptions) -> Result<()> {
 fn run_single(wrapper: &Wrapper, opts: &PullOptions) -> Result<()> {
     let git = wrapper.git();
 
-    let requested = opts.branch.clone().unwrap_or_else(|| {
-        let local = git.local_branches().unwrap_or_default();
-        if local.iter().any(|b| b == "main") {
-            "main".into()
-        } else {
-            "master".into()
-        }
-    });
-    let branch = BranchName::new(&requested)?;
+    let branch = resolve_target_branch(&git, opts.branch.as_deref())?;
 
     let worktrees = git.worktree_list()?;
     let main_wt = worktrees
@@ -68,12 +83,12 @@ fn run_single(wrapper: &Wrapper, opts: &PullOptions) -> Result<()> {
 
     match git.ahead_behind(branch.as_str())? {
         None => {
-            eprintln!("No origin/{} — nothing to fast-forward.", branch.as_str());
+            eprintln!("No upstream for '{branch}' — nothing to fast-forward.");
             return Ok(());
         }
         Some((ahead, _)) if ahead > 0 => {
             return Err(GitreeError::Other(format!(
-                "'{branch}' is ahead of origin — refusing to fast-forward"
+                "'{branch}' is ahead of its upstream — refusing to fast-forward"
             )));
         }
         Some((_, 0)) => {
@@ -98,7 +113,7 @@ fn run_single(wrapper: &Wrapper, opts: &PullOptions) -> Result<()> {
     }
 
     eprintln!("Fast-forwarding '{branch}' …");
-    let remote_ref = format!("refs/remotes/origin/{}", branch.as_str());
+    let remote_ref = git.upstream_remote_ref(branch.as_str())?;
     let result = main_git.merge_ff_only(branch.as_str(), &remote_ref, opts.autostash)?;
     check_merge_outcome(branch.as_str(), &result)?;
 
@@ -106,11 +121,11 @@ fn run_single(wrapper: &Wrapper, opts: &PullOptions) -> Result<()> {
     Ok(())
 }
 
-/// Fast-forwards every worktree that is behind its origin branch.
+/// Fast-forwards every worktree that is behind its configured upstream.
 ///
 /// Worktrees are skipped (with a note) when they are dirty, diverged, or
 /// no longer have the expected branch checked out; branches without an
-/// `origin/<branch>` upstream are skipped silently.
+/// upstream are skipped silently.
 fn run_all(wrapper: &Wrapper, autostash: bool) -> Result<()> {
     let git = wrapper.git();
     let worktrees = git.worktree_list()?;
@@ -162,14 +177,14 @@ fn run_all(wrapper: &Wrapper, autostash: bool) -> Result<()> {
         }
 
         eprintln!("Fast-forwarding '{branch}' …");
-        let remote_ref = format!("refs/remotes/origin/{branch}");
+        let remote_ref = git.upstream_remote_ref(branch)?;
         let result = wt_git.merge_ff_only(branch, &remote_ref, autostash)?;
         check_merge_outcome(branch, &result)?;
         updated += 1;
     }
 
     for branch in &skipped_diverged {
-        eprintln!("Skipped '{branch}' — ahead of origin, not fast-forwardable.");
+        eprintln!("Skipped '{branch}' — ahead of its upstream, not fast-forwardable.");
     }
     for entry in &skipped_dirty {
         eprintln!("Skipped '{entry}' — dirty worktree (use --autostash to stash and pull).");

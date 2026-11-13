@@ -18,6 +18,7 @@ mod repo;
 mod shared;
 mod status;
 mod switch;
+mod sync;
 mod types;
 mod worktree;
 
@@ -157,6 +158,17 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                 },
             )
             .context("failed to pull")?;
+        }
+        Commands::Sync(args) => {
+            let wrapper = repo::Wrapper::discover()?;
+            sync::run(
+                &wrapper,
+                sync::SyncOptions {
+                    branches: args.branches,
+                    branch: args.branch,
+                },
+            )
+            .context("failed to sync")?;
         }
         Commands::Foreach(args) => {
             let wrapper = repo::Wrapper::discover()?;

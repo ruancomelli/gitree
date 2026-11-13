@@ -39,9 +39,9 @@ pub struct StatusRow {
     pub path_str: String,
     /// Number of uncommitted changes.
     pub dirty: usize,
-    /// Commits ahead of origin.
+    /// Commits ahead of the branch's upstream.
     pub ahead: usize,
-    /// Commits behind origin.
+    /// Commits behind the branch's upstream.
     pub behind: usize,
     /// Why the counts could not be determined, if applicable. A row with
     /// an error is *not* known to be clean and synchronized — the counts
@@ -55,9 +55,9 @@ pub struct StatusRow {
 pub struct WorktreeCounts {
     /// Number of uncommitted changes.
     pub dirty: usize,
-    /// Commits ahead of origin.
+    /// Commits ahead of the branch's upstream.
     pub ahead: usize,
-    /// Commits behind origin.
+    /// Commits behind the branch's upstream.
     pub behind: usize,
     /// Why the counts could not be determined, if applicable.
     pub error: Option<String>,
@@ -120,8 +120,8 @@ pub fn run(wrapper: &Wrapper, opts: StatusOptions) -> Result<()> {
                 }
             };
 
-            // No upstream on origin is a normal state, not an error: the
-            // counts stay zero without an error annotation.
+            // No upstream is a normal state, not an error: the counts stay
+            // zero without an error annotation.
             let (ahead, behind) = if error.is_some() {
                 (0, 0)
             } else {
@@ -129,7 +129,7 @@ pub fn run(wrapper: &Wrapper, opts: StatusOptions) -> Result<()> {
                     Ok(Some(counts)) => counts,
                     Ok(None) => (0, 0),
                     Err(err) => {
-                        error = Some(format!("could not compare with origin: {err}"));
+                        error = Some(format!("could not compare with upstream: {err}"));
                         (0, 0)
                     }
                 }

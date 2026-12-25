@@ -1,5 +1,9 @@
 # gitree
 
+<p align="center">
+  <img src="assets/gitree-hero.jpeg" alt="gitree" width="360">
+</p>
+
 A native git worktree workflow tool. gitree implements the bare-clone +
 worktree layout, giving you a clean, symmetric structure where every branch is
 a sibling directory.
